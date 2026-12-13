@@ -1,0 +1,18 @@
+[package]
+name = "markdowned"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+eframe = { version = "0.37.0", default-features = false, features = ["glow", "default_fonts", "x11", "wayland"] }
+image = { version = "0.25.10", default-features = false, features = ["png", "jpeg", "gif", "webp"] }
+open = "5.4.5"
+pulldown-cmark = { version = "0.13.6", default-features = false }
+rfd = { version = "0.18.0", default-features = false, features = ["xdg-portal"] }
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true
