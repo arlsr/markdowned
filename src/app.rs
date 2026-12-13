@@ -479,8 +479,16 @@ impl App {
     }
 
     fn open_link(&mut self, ctx: &egui::Context, url: &str) {
+        if url.chars().any(char::is_control) {
+            self.status = "Refused to open a link containing control characters".into();
+            return;
+        }
         let lower = url.to_ascii_lowercase();
         if ["http://", "https://", "mailto:"].iter().any(|s| lower.starts_with(s)) {
+            if url.chars().any(char::is_whitespace) {
+                self.status = "Refused to open a link containing spaces".into();
+                return;
+            }
             if let Err(e) = open::that_detached(url) {
                 self.status = format!("Could not open link: {e}");
             }
@@ -490,7 +498,7 @@ impl App {
         let p = Path::new(file);
         let ext = p.extension().and_then(|e| e.to_str()).map(|e| e.to_ascii_lowercase());
         let is_md = matches!(ext.as_deref(), Some("md" | "markdown" | "mdown"));
-        if !is_md || url.contains(':') {
+        if !is_md || url.contains(':') || crate::images::is_network_path(file) {
             self.status = format!("Refused to open {url}");
             return;
         }

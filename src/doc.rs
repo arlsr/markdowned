@@ -60,21 +60,45 @@ pub fn save_atomic(path: &Path, text: &str, line_ending: LineEnding) -> io::Resu
     let name = path
         .file_name()
         .map_or_else(|| "untitled".to_owned(), |n| n.to_string_lossy().into_owned());
-    let tmp = dir.join(format!(".{name}.markdowned-tmp-{}", std::process::id()));
-    let result = write_and_rename(&tmp, path, text, line_ending);
+    let (tmp, file) = create_temp(dir, &name, path)?;
+    let result = write_and_rename(file, &tmp, path, text, line_ending);
     if result.is_err() {
         let _ = std::fs::remove_file(&tmp);
     }
     result
 }
 
-fn write_and_rename(tmp: &Path, path: &Path, text: &str, line_ending: LineEnding) -> io::Result<()> {
+/// Creates the temp file exclusively (O_EXCL), so an existing file or planted symlink at that
+/// name is never followed or overwritten. On unix it is created with the target's permission
+/// bits (umask default for new files), so a private document is never briefly world-readable.
+fn create_temp(dir: &Path, name: &str, target: &Path) -> io::Result<(PathBuf, std::fs::File)> {
+    let mut opts = std::fs::OpenOptions::new();
+    opts.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+        opts.mode(std::fs::metadata(target).map_or(0o666, |m| m.permissions().mode() & 0o777));
+    }
+    #[cfg(not(unix))]
+    let _ = target;
+    let nonce = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.subsec_nanos());
+    for i in 0..100u32 {
+        let tmp = dir.join(format!(".{name}.markdowned-tmp-{}-{nonce:x}-{i}", std::process::id()));
+        match opts.open(&tmp) {
+            Ok(f) => return Ok((tmp, f)),
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(e),
+        }
+    }
+    Err(io::Error::new(io::ErrorKind::AlreadyExists, "could not create a temporary file"))
+}
+
+fn write_and_rename(mut file: std::fs::File, tmp: &Path, path: &Path, text: &str, line_ending: LineEnding) -> io::Result<()> {
     use std::io::Write;
     let body = match line_ending {
         LineEnding::Lf => text.to_owned(),
         LineEnding::CrLf => text.replace('\n', "\r\n"),
     };
-    let mut file = std::fs::File::create(tmp)?;
     file.write_all(body.as_bytes())?;
     file.sync_all()?;
     drop(file);
@@ -194,5 +218,25 @@ mod tests {
         assert_eq!(display_name(None), "Untitled");
         assert_eq!(display_name(Some(Path::new("/a/b/notes.md"))), "notes.md");
         assert_eq!(display_name(Some(Path::new("x.md"))), "x.md");
+    }
+}
+
+#[cfg(all(test, unix))]
+mod security_tests {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+
+    #[test]
+    fn save_keeps_private_permissions() {
+        let dir = std::env::temp_dir().join(format!("markdowned-perm-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let p = dir.join("secret.md");
+        std::fs::write(&p, "a").unwrap();
+        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o600)).unwrap();
+        save_atomic(&p, "b\n", LineEnding::Lf).unwrap();
+        assert_eq!(std::fs::metadata(&p).unwrap().permissions().mode() & 0o777, 0o600);
+        assert_eq!(std::fs::read_to_string(&p).unwrap(), "b\n");
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1, "temp file left behind");
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

@@ -108,6 +108,14 @@ fn percent_decode(s: &str) -> String {
     String::from_utf8(out).unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned())
 }
 
+/// True for UNC and other network-style paths (`//host`, `\\host`, `\??\`). On Windows these make
+/// the OS contact a remote server, which can leak credentials.
+pub fn is_network_path(s: &str) -> bool {
+    let b = s.as_bytes();
+    let sep = |c: u8| c == b'/' || c == b'\\';
+    (b.len() >= 2 && sep(b[0]) && sep(b[1])) || s.starts_with(r"\??\")
+}
+
 /// Resolves a raw markdown image destination to a local path, rejecting remote and data URLs.
 pub fn resolve(base_dir: Option<&Path>, dest: &str) -> Result<PathBuf, String> {
     let mut s = dest.trim();
@@ -131,7 +139,11 @@ pub fn resolve(base_dir: Option<&Path>, dest: &str) -> Result<PathBuf, String> {
         }
     }
     let s = s.split(['#', '?']).next().unwrap_or("");
-    let p = PathBuf::from(percent_decode(s));
+    let decoded = percent_decode(s);
+    if is_network_path(&decoded) {
+        return Err("network paths are disabled".into());
+    }
+    let p = PathBuf::from(decoded);
     if p.is_absolute() {
         return Ok(p);
     }
@@ -291,5 +303,20 @@ mod tests {
     #[test]
     fn angle_brackets_stripped() {
         assert_eq!(resolve(base(), "<my pic.png>"), Ok(PathBuf::from("/docs/my pic.png")));
+    }
+}
+
+#[cfg(test)]
+mod security_tests {
+    use super::*;
+
+    #[test]
+    fn rejects_network_paths() {
+        let base = Some(Path::new("/docs"));
+        for d in [r"\\host\share\a.png", "//host/a.png", "%5C%5Chost/a.png", "%2F%2Fhost/a.png", "file:////host/a.png", r"\%3F%3F\UNC\host\a.png"] {
+            assert!(resolve(base, d).is_err(), "{d} should be rejected");
+        }
+        assert!(resolve(base, "img/a.png").is_ok());
+        assert!(resolve(base, "/abs/a.png").is_ok());
     }
 }
